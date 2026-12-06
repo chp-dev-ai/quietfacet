@@ -7,7 +7,7 @@ struct CaptureTarget: Sendable {
     let display: CGDirectDisplayID
     let window: CGWindowID?
     var displayRegion: CGRect? = nil
-    var includedOwnWindow: CGWindowID? = nil
+    var includedOwnWindows: [CGWindowID] = []
 }
 
 protocol ScreenCapturing: Sendable {
@@ -107,13 +107,10 @@ struct AppleScreenCapture: ScreenCapturing {
             filter = SCContentFilter(desktopIndependentWindow: window)
             configuration.ignoreShadowsSingleWindow = true
         } else {
-            let own = content.applications.filter { $0.processID == getpid() }
-            let exceptions: [SCWindow]
-            if let id = target.includedOwnWindow, !own.isEmpty,
-               let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == getpid() }) {
-                exceptions = [window]
-            } else {
-                exceptions = []
+            let processID = getpid()
+            let own = content.applications.filter { $0.processID == processID }
+            let exceptions = content.windows.filter { window in
+                target.includedOwnWindows.contains(window.windowID) && window.owningApplication?.processID == processID
             }
             filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: exceptions)
         }

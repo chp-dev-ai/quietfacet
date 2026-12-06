@@ -70,7 +70,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         shortcuts.onPress = { [weak self] mode in
             guard let self else { return }
             if let crossAppHotKeyAcceptance { crossAppHotKeyAcceptance.keyPressed(mode) }
-            else { startCapture(mode) }
+            else { startCapture(mode, fromShortcut: true) }
         }
         for mode in CaptureMode.allCases {
             do { try shortcuts.replace(mode, with: preferences.shortcuts[mode]) }
@@ -1025,8 +1025,18 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         updateControls()
     }
 
-    private func startCapture(_ mode: CaptureMode) {
-        capture.start(mode, preferences: preferences, visibleStatusMenu: statusPanel.visibleWindowID)
+    private func startCapture(_ mode: CaptureMode, fromShortcut: Bool = false) {
+        guard fromShortcut, mode == .region else {
+            capture.start(mode, preferences: preferences)
+            return
+        }
+        let menuWindow = statusPanel.visibleWindowID
+        var ownWindows = [menuWindow].compactMap { $0 }
+        if NSApp.isActive, let window, window.isKeyWindow, window.windowNumber > 0,
+           let id = CGWindowID(exactly: window.windowNumber) {
+            ownWindows.append(id)
+        }
+        capture.start(mode, preferences: preferences, includingOwnWindows: ownWindows)
     }
 
     @objc private func menuCapture(_ item: NSMenuItem) {

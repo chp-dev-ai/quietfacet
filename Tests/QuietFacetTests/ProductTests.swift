@@ -297,6 +297,25 @@ private func solidImage(width: Int, height: Int) throws -> CGImage {
     #expect(deliveries == [true, false, false, true, false, false, false, true])
 }
 
+@Test func shortcutRecoversWhenTheReleaseEventIsMissing() {
+    var gate = ShortcutPressGate()
+    let initialPress = gate.deliver(11, released: false, recording: false)
+    let pressWhileRecording = gate.deliver(22, released: false, recording: true)
+    #expect(initialPress)
+    #expect(!pressWhileRecording)
+
+    gate.reconcileHeldKeys { $0 == 11 }
+    let repeatWhileHeld = gate.deliver(11, released: false, recording: false)
+    let pressAfterRecording = gate.deliver(22, released: false, recording: false)
+    #expect(!repeatWhileHeld)
+    #expect(pressAfterRecording)
+
+    gate.reconcileHeldKeys { _ in false }
+    #expect(!gate.hasHeldKeys)
+    let recoveredPress = gate.deliver(11, released: false, recording: false)
+    #expect(recoveredPress)
+}
+
 @Test func terminalLaunchArgumentsTreatDirectoryAsDataAndFallBackFromTabs() throws {
     let folder = URL(fileURLWithPath: "/tmp/QuietFacet 空格 ' \" % + # &", isDirectory: true)
     let kitty = try TerminalLaunchPlan.make(choice: .kitty, folder: folder, preferTab: true, hasWindow: true,
@@ -375,6 +394,34 @@ private func solidImage(width: Int, height: Int) throws -> CGImage {
     version.reset()
     #expect(version != edited)
     #expect(version.session != edited.session)
+}
+
+@Test @MainActor func deniedScreenRecordingShowsACancellableNonmodalPanel() throws {
+    let app = NSApplication.shared
+    let capture = CaptureCoordinator(screenRecordingAllowed: { false })
+    defer { capture.cancel() }
+    var preferences = AppPreferences()
+    preferences.language = .english
+
+    // Let the test fail promptly if the old synchronous alert is reintroduced.
+    let unblockModal = Timer(timeInterval: 0.5, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            if app.modalWindow?.title == "Screen Recording Access Required" || app.modalWindow is NSPanel {
+                app.stopModal(withCode: .abort)
+            }
+        }
+    }
+    RunLoop.main.add(unblockModal, forMode: .modalPanel)
+    defer { unblockModal.invalidate() }
+
+    capture.start(.region, preferences: preferences)
+    #expect(app.modalWindow == nil)
+    let panel = try #require(app.windows.compactMap { $0 as? NSPanel }.first {
+        $0.isVisible && $0.title == "Screen Recording Access Required"
+    })
+    let cancel = try #require(panel.contentView?.descendants(of: NSButton.self).first { $0.title == "Cancel" })
+    cancel.performClick(nil)
+    #expect(!panel.isVisible)
 }
 
 private struct OCRFixtureCapture: ScreenCapturing {

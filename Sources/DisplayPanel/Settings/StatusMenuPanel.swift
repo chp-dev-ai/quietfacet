@@ -73,7 +73,10 @@ final class StatusMenuPanel {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: events.union(.keyDown)) { [weak self, weak panel] event in
             guard let self, let panel, self.panel === panel else { return event }
             if event.type == .keyDown {
-                if event.keyCode == 53 { close(); return nil }
+                if event.keyCode == 53 {
+                    close()
+                    return event.window is CapturePanel ? event : nil
+                }
                 return event
             }
             if event.window !== panel && event.window !== self.button?.window { close() }

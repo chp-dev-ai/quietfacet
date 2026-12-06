@@ -26,6 +26,7 @@ final class CaptureCoordinator {
     private var imageTask: Task<Void, Never>?
     private var ocrTask: Task<Void, Never>?
     private var resultPanel: CapturePanel?
+    private var permissionPanel: CapturePanel?
     private var version = CaptureVersion()
     private var sessionID: UUID { version.session }
     private var preferences = AppPreferences()
@@ -44,7 +45,7 @@ final class CaptureCoordinator {
         self.screenRecordingAllowed = screenRecordingAllowed
     }
 
-    func start(_ mode: CaptureMode, preferences: AppPreferences, visibleStatusMenu: CGWindowID? = nil,
+    func start(_ mode: CaptureMode, preferences: AppPreferences, includingOwnWindows: [CGWindowID] = [],
                verification: LiveCaptureCheck? = nil) {
         guard !modal, resultPanel == nil else { return }
         cancel()
@@ -52,7 +53,7 @@ final class CaptureCoordinator {
         self.preferences = preferences
         guard screenRecordingAllowed() else {
             if let verification { verification.finish(.failure(LiveCaptureError.permission)) }
-            else { permissionAlert() }
+            else { showPermissionPanel() }
             return
         }
         let target = verification.flatMap { check in CaptureDisplay.all.first { $0.id == check.displayID } }
@@ -61,7 +62,9 @@ final class CaptureCoordinator {
             return
         }
         switch mode {
-        case .region, .fixed: prepareSelection(mode, startingOn: display, visibleStatusMenu: visibleStatusMenu)
+        case .region:
+            prepareSelection(mode, startingOn: display, includingOwnWindows: includingOwnWindows)
+        case .fixed: prepareSelection(mode, startingOn: display)
         case .window: showSelection(mode, displays: CaptureDisplay.all)
         case .screen: acquire(display: display, area: display.bounds, window: nil, rememberRegion: false)
         case .previous:
@@ -75,7 +78,7 @@ final class CaptureCoordinator {
             } else if let verification {
                 verification.finish(.failure(LiveCaptureError.noPreviousRegion))
             } else {
-                prepareSelection(.region, startingOn: display, visibleStatusMenu: visibleStatusMenu,
+                prepareSelection(.region, startingOn: display,
                                  note: language.text("上次选区已失效。请拖动选择新区域。",
                                                      "The previous region is unavailable. Drag to select a new one."))
             }
@@ -88,6 +91,7 @@ final class CaptureCoordinator {
     }
 
     func cancel() {
+        dismissPermissionPanel()
         scrollSession?.stop()
         scrollSession = nil
         editorTarget = nil
@@ -104,29 +108,60 @@ final class CaptureCoordinator {
 
     private var language: InterfaceLanguage { preferences.language }
 
-    private func permissionAlert() {
-        let alert = NSAlert()
-        alert.messageText = language.text("需要屏幕录制权限", "Screen Recording Access Required")
-        alert.informativeText = language.text(
+    private func showPermissionPanel() {
+        let message = NSTextField(wrappingLabelWithString: language.text(
             "在系统设置的「隐私与安全性」中允许 QuietFacet 录制屏幕，然后重试截图。",
             "Allow QuietFacet to capture the screen under Privacy & Security in System Settings, then retry."
-        )
-        alert.addButton(withTitle: language.text("请求权限", "Request Access"))
-        alert.addButton(withTitle: language.text("打开系统设置", "Open System Settings"))
-        alert.addButton(withTitle: language.text("取消", "Cancel"))
-        modal = true
-        let choice = alert.runModal()
-        modal = false
-        if choice == .alertFirstButtonReturn {
-            _ = CGRequestScreenCaptureAccess()
-        } else if choice == .alertSecondButtonReturn,
-                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
+        ))
+        message.preferredMaxLayoutWidth = 376
+        let request = SettingsButton(title: language.text("请求权限", "Request Access"), target: nil, action: nil)
+            .connect { [weak self] _ in
+                self?.dismissPermissionPanel()
+                _ = CGRequestScreenCaptureAccess()
+            }
+        request.keyEquivalent = "\r"
+        let settings = SettingsButton(title: language.text("打开系统设置", "Open System Settings"), target: nil, action: nil)
+            .connect { [weak self] _ in
+                self?.dismissPermissionPanel()
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        let cancel = SettingsButton(title: language.text("取消", "Cancel"), target: nil, action: nil)
+            .connect { [weak self] _ in self?.dismissPermissionPanel() }
+        cancel.keyEquivalent = "\u{1b}"
+
+        let buttons = NSStackView(views: [cancel, settings, request])
+        let content = NSStackView(views: [message, buttons])
+        content.orientation = .vertical
+        content.alignment = .trailing
+        content.spacing = 16
+        content.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 16, right: 20)
+
+        let panel = CapturePanel(contentRect: .zero, styleMask: [.titled, .closable, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+        panel.title = language.text("需要屏幕录制权限", "Screen Recording Access Required")
+        panel.isReleasedWhenClosed = false
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.contentView = content
+        panel.setContentSize(content.fittingSize)
+        panel.cancel = { [weak self] in self?.dismissPermissionPanel() }
+        panel.center()
+        permissionPanel = panel
+        panel.orderFrontRegardless()
+        panel.makeKey()
+    }
+
+    private func dismissPermissionPanel() {
+        if let panel = permissionPanel {
+            permissionPanel = nil
+            panel.close()
         }
     }
 
     private func prepareSelection(_ mode: CaptureMode, startingOn initialDisplay: CaptureDisplay,
-                                  visibleStatusMenu: CGWindowID?, note: String? = nil) {
+                                  includingOwnWindows: [CGWindowID] = [], note: String? = nil) {
         let displays = [initialDisplay] + CaptureDisplay.all.filter { $0.id != initialDisplay.id }
         let id = sessionID
         imageTask = Task { [weak self] in
@@ -136,7 +171,8 @@ final class CaptureCoordinator {
                 var frames: [CGDirectDisplayID: CGImage] = [:]
                 for display in displays {
                     try Task.checkCancellation()
-                    let target = CaptureTarget(display: display.id, window: nil, includedOwnWindow: visibleStatusMenu)
+                    let target = CaptureTarget(display: display.id, window: nil,
+                                               includedOwnWindows: includingOwnWindows)
                     frames[display.id] = try await service.capture(target)
                 }
                 guard !Task.isCancelled, id == sessionID else { return }

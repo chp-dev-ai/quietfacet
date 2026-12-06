@@ -3,6 +3,7 @@ import Carbon
 
 struct ShortcutPressGate {
     private var held: Set<UInt32> = []
+    var hasHeldKeys: Bool { !held.isEmpty }
 
     mutating func deliver(_ id: UInt32, released: Bool, recording: Bool) -> Bool {
         if released {
@@ -10,6 +11,10 @@ struct ShortcutPressGate {
             return false
         }
         return held.insert(id).inserted && !recording
+    }
+
+    mutating func reconcileHeldKeys(_ isKeyDown: (UInt32) -> Bool) {
+        held = held.filter(isKeyDown)
     }
 
     mutating func remove(_ id: UInt32) { held.remove(id) }
@@ -26,6 +31,7 @@ final class ShortcutRegistrar {
 
     private var bindings: [CaptureMode: Binding] = [:]
     private var pressed = ShortcutPressGate()
+    private var releaseCheck: Task<Void, Never>?
     private var nextID: UInt32 = 1
     private var handler: EventHandlerRef?
     var recording = false
@@ -82,14 +88,43 @@ final class ShortcutRegistrar {
         for binding in bindings.values { UnregisterEventHotKey(binding.ref) }
         bindings.removeAll()
         pressed.reset()
+        releaseCheck?.cancel()
+        releaseCheck = nil
         if let handler { RemoveEventHandler(handler) }
         handler = nil
     }
 
     private func receive(_ id: UInt32, released: Bool) {
-        guard let mode = bindings.first(where: { $0.value.id == id })?.key,
-              pressed.deliver(id, released: released, recording: recording) else { return }
-        onPress?(mode)
+        guard let mode = bindings.first(where: { $0.value.id == id })?.key else { return }
+        let shouldDeliver = pressed.deliver(id, released: released, recording: recording)
+        checkForMissingReleases()
+        if shouldDeliver { onPress?(mode) }
+    }
+
+    private func checkForMissingReleases() {
+        guard pressed.hasHeldKeys else {
+            releaseCheck?.cancel()
+            releaseCheck = nil
+            return
+        }
+        guard releaseCheck == nil else { return }
+        // A missed Carbon release must not leave the binding held indefinitely.
+        releaseCheck = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard let self else { return }
+                let bindings = self.bindings
+                self.pressed.reconcileHeldKeys { id in
+                    guard let binding = bindings.values.first(where: { $0.id == id }),
+                          let key = CGKeyCode(exactly: binding.chord.code) else { return false }
+                    return CGEventSource.keyState(.combinedSessionState, key: key)
+                }
+                if !self.pressed.hasHeldKeys {
+                    self.releaseCheck = nil
+                    return
+                }
+            }
+        }
     }
 }
 
