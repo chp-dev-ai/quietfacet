@@ -4,6 +4,8 @@
 
 QuietFacet is a native macOS utility for Apple silicon Macs. It brings screenshots, Finder shortcuts, and display controls into one app. The app and Finder extension are written in Swift, and the app uses AppKit. Screenshot processing and text recognition run locally.
 
+[Download for macOS (Apple silicon)](https://github.com/chp-dev-ai/quietfacet/releases/latest) · [All releases](https://github.com/chp-dev-ai/quietfacet/releases)
+
 ## Why QuietFacet
 
 After switching to a MacBook as my main development machine, I wanted to adjust the brightness and volume of the Lenovo all-in-one I used as an external display, create files from the Finder context menu, open Terminal in the current folder, and take screenshots. I had been using BetterDisplay, NewFile, Shortcul, and eqMac for these tasks. I built QuietFacet to keep the actions I use every day in one lightweight app.
@@ -79,7 +81,7 @@ The [GitHub Actions workflow](.github/workflows/ci.yml) runs Swift tests, packag
 
 Successful CI runs build and verify an arm64 macOS DMG. Download `QuietFacet-<version>-local.dmg` from the run's Actions artifacts, open it, and drag QuietFacet into Applications.
 
-Pushing a `vMAJOR.MINOR.PATCH` tag that matches the app version creates a GitHub prerelease with the DMG attached. These builds use ad hoc signing and have yet to be notarized by Apple. To build the same kind of installer locally, run `./Scripts/package-release.sh --local-dmg`. See the [release verification notes](doc/verification/release.md) for distribution details.
+Pushing a `vMAJOR.MINOR.PATCH` tag that matches the app version creates a GitHub release with the DMG attached. These builds use ad hoc signing and have yet to be notarized by Apple. To build the same kind of installer locally, run `./Scripts/package-release.sh --local-dmg`. See the [release verification notes](doc/verification/release.md) for distribution details.
 
 ## Project documentation
 

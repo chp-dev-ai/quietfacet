@@ -4,6 +4,8 @@
 
 QuietFacet 是一款面向 Apple 芯片 Mac 的原生 macOS 工具，把截图、访达快捷操作和显示器控制集中在一个应用里。应用与访达扩展使用 Swift，应用界面使用 AppKit。截图和文字识别均在本机处理。
 
+[下载 macOS 安装包（Apple 芯片）](https://github.com/chp-dev-ai/quietfacet/releases/latest) · [所有版本](https://github.com/chp-dev-ai/quietfacet/releases)
+
 ## 为什么开发 QuietFacet
 
 换成 MacBook 做主力开发机后，几个小麻烦变成了每天都会碰到的问题。我用一台联想一体机当外接屏，接上笔记本后，一体机的扬声器用不了，屏幕亮度也调不了。写代码时，我还习惯在桌面上随手新建文件，或者从当前目录打开终端。截图更是每天都要用的功能。
@@ -83,7 +85,7 @@ swift test --disable-xctest -Xswiftc -load-plugin-library \
 
 CI 测试通过后会构建并校验 macOS arm64 DMG。每次成功运行的 `QuietFacet-<版本>-local.dmg` 都可直接从 Actions 产物中下载。打开 DMG 后，可将 `QuietFacet.app` 拖入「应用程序」。应用内嵌访达扩展和音频组件安装包。
 
-推送与应用版本一致的 `vMAJOR.MINOR.PATCH` 标签后，CI 会在 GitHub Releases 创建同名预发布并附上 DMG。当前自动发布的包使用临时签名，尚未通过 Apple 公证。可用 `./Scripts/package-release.sh --local-dmg` 在本机构建同类安装包。正式分发流程见[发布包验收](doc/verification/release.md#发布包)。
+推送与应用版本一致的 `vMAJOR.MINOR.PATCH` 标签后，CI 会在 GitHub Releases 发布同名版本并附上 DMG。当前自动发布的包使用临时签名，尚未通过 Apple 公证。可用 `./Scripts/package-release.sh --local-dmg` 在本机构建同类安装包。正式分发流程见[发布包验收](doc/verification/release.md#发布包)。
 
 ## 项目文档
 
