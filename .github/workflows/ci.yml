@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Test and build on macOS
+    runs-on: xcode-27
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun swift --version
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Run Swift tests
+        # The hosted macOS VM returned a Vision error for accurate OCR.
+        # Run these two Vision integration tests on a physical Mac.
+        run: |
+          swift test --disable-xctest \
+            --skip '(visionRecognizesLocalEnglishAndChineseText|screenshotOCRKeepsOneVisiblePanelFromClickToResult)'
+
+      - name: Build and verify the distribution DMG
+        id: package
+        run: |
+          image="$(./Scripts/package-release.sh --local-dmg)"
+          test -f "$image"
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          path: ${{ steps.package.outputs.image }}
+          if-no-files-found: error
+          archive: false
+          overwrite: true
+
+  publish-release:
+    name: Publish GitHub prerelease
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.test-and-build.outputs.artifact-id }}
+          path: dist
+
+      - name: Publish the verified DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Use a version tag in the form vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          image="dist/QuietFacet-${RELEASE_TAG#v}-local.dmg"
+          if [[ ! -f "$image" ]]; then
+            echo "::error::The tag must match the packaged app version."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" "$image" \
+            --verify-tag --prerelease --generate-notes \
+            --notes '适用于 Apple 芯片 Mac。此测试包使用临时签名，尚未通过 Apple 公证。'
