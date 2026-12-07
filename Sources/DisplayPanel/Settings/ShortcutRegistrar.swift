@@ -34,8 +34,21 @@ final class ShortcutRegistrar {
     private var releaseCheck: Task<Void, Never>?
     private var nextID: UInt32 = 1
     private var handler: EventHandlerRef?
-    var recording = false
+    let protection = ShortcutProtection()
+    var recording = false {
+        didSet { protection.recording = recording }
+    }
     var onPress: ((CaptureMode) -> Void)?
+
+    func configureProtection(enabled: Bool, chords: [CaptureMode: KeyChord]) {
+        // Prefer registered owners if older preferences contain duplicate bindings.
+        let modes = CaptureMode.allCases
+        let orderedModes = modes.filter { bindings[$0] != nil } + modes.filter { bindings[$0] == nil }
+        protection.onPress = { [weak self] mode in self?.onPress?(mode) }
+        protection.configure(enabled: enabled, bindings: orderedModes.compactMap { mode in
+            chords[mode].map { (mode, $0) }
+        })
+    }
 
     func install() -> OSStatus {
         guard handler == nil else { return noErr }
@@ -85,6 +98,7 @@ final class ShortcutRegistrar {
     }
 
     func stop() {
+        protection.stop()
         for binding in bindings.values { UnregisterEventHotKey(binding.ref) }
         bindings.removeAll()
         pressed.reset()

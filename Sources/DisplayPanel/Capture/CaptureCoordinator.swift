@@ -19,8 +19,12 @@ struct CaptureVersion: Equatable {
 
 @MainActor
 final class CaptureCoordinator {
+    private static let permissionRequestDateKey = "QuietFacet.ScreenRecordingRequestDate"
     private let service: any ScreenCapturing
     private let screenRecordingAllowed: () -> Bool
+    private let requestScreenRecording: () -> Bool
+    private let permissionDefaults: UserDefaults
+    private var screenRecordingRequested = false
     private var panels: [CapturePanel] = []
     private var editor: CaptureEditor?
     private var imageTask: Task<Void, Never>?
@@ -40,9 +44,33 @@ final class CaptureCoordinator {
     private var verifiedRegion: RememberedRegion?
 
     init(service: any ScreenCapturing = AppleScreenCapture(),
-         screenRecordingAllowed: @escaping () -> Bool = CGPreflightScreenCaptureAccess) {
+         screenRecordingAllowed: @escaping () -> Bool = CGPreflightScreenCaptureAccess,
+         requestScreenRecording: @escaping () -> Bool = CGRequestScreenCaptureAccess,
+         permissionDefaults: UserDefaults = .standard) {
         self.service = service
         self.screenRecordingAllowed = screenRecordingAllowed
+        self.requestScreenRecording = requestScreenRecording
+        self.permissionDefaults = permissionDefaults
+    }
+
+    func consumeScreenRecordingRelaunch(now: Date = .now) -> Bool {
+        guard hasRecentScreenRecordingRequest(now: now), screenRecordingAllowed() else { return false }
+        permissionDefaults.removeObject(forKey: Self.permissionRequestDateKey)
+        return true
+    }
+
+    func shouldRelaunchForScreenRecording(now: Date = .now) -> Bool {
+        screenRecordingRequested && hasRecentScreenRecordingRequest(now: now)
+    }
+
+    private func hasRecentScreenRecordingRequest(now: Date) -> Bool {
+        let key = Self.permissionRequestDateKey
+        guard let requested = permissionDefaults.object(forKey: key) as? Date else { return false }
+        guard (0...600).contains(now.timeIntervalSince(requested)) else {
+            permissionDefaults.removeObject(forKey: key)
+            return false
+        }
+        return true
     }
 
     func start(_ mode: CaptureMode, preferences: AppPreferences, includingOwnWindows: [CGWindowID] = [],
@@ -51,11 +79,21 @@ final class CaptureCoordinator {
         cancel()
         self.verification = verification
         self.preferences = preferences
-        guard screenRecordingAllowed() else {
-            if let verification { verification.finish(.failure(LiveCaptureError.permission)) }
-            else { showPermissionPanel() }
-            return
+        if !screenRecordingAllowed() {
+            if let verification {
+                verification.finish(.failure(LiveCaptureError.permission))
+                return
+            }
+            if screenRecordingRequested {
+                showPermissionPanel()
+                return
+            }
+            screenRecordingRequested = true
+            recordScreenRecordingRequest()
+            _ = requestScreenRecording()
+            guard screenRecordingAllowed() else { return }
         }
+        permissionDefaults.removeObject(forKey: Self.permissionRequestDateKey)
         let target = verification.flatMap { check in CaptureDisplay.all.first { $0.id == check.displayID } }
         guard let display = verification == nil ? CaptureDisplay.underPointer : target else {
             verification?.finish(.failure(ScreenCaptureError.missingTarget))
@@ -108,30 +146,33 @@ final class CaptureCoordinator {
 
     private var language: InterfaceLanguage { preferences.language }
 
+    private func recordScreenRecordingRequest() {
+        permissionDefaults.set(Date.now, forKey: Self.permissionRequestDateKey)
+    }
+
     private func showPermissionPanel() {
         let message = NSTextField(wrappingLabelWithString: language.text(
-            "在系统设置的「隐私与安全性」中允许 QuietFacet 录制屏幕，然后重试截图。",
-            "Allow QuietFacet to capture the screen under Privacy & Security in System Settings, then retry."
+            "QuietFacet 需要此权限才能截图。",
+            "QuietFacet needs this permission to take screenshots."
         ))
-        message.preferredMaxLayoutWidth = 376
-        let request = SettingsButton(title: language.text("请求权限", "Request Access"), target: nil, action: nil)
-            .connect { [weak self] _ in
-                self?.dismissPermissionPanel()
-                _ = CGRequestScreenCaptureAccess()
-            }
-        request.keyEquivalent = "\r"
-        let settings = SettingsButton(title: language.text("打开系统设置", "Open System Settings"), target: nil, action: nil)
+        message.alignment = .left
+        message.preferredMaxLayoutWidth = 310
+        message.widthAnchor.constraint(equalToConstant: 310).isActive = true
+        let action = SettingsButton(title: language.text("打开录屏设置…", "Open Screen Recording Settings…"),
+                                    target: nil, action: nil)
             .connect { [weak self] _ in
                 self?.dismissPermissionPanel()
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    self?.recordScreenRecordingRequest()
                     NSWorkspace.shared.open(url)
                 }
             }
+        action.keyEquivalent = "\r"
         let cancel = SettingsButton(title: language.text("取消", "Cancel"), target: nil, action: nil)
             .connect { [weak self] _ in self?.dismissPermissionPanel() }
         cancel.keyEquivalent = "\u{1b}"
 
-        let buttons = NSStackView(views: [cancel, settings, request])
+        let buttons = NSStackView(views: [cancel, action])
         let content = NSStackView(views: [message, buttons])
         content.orientation = .vertical
         content.alignment = .trailing

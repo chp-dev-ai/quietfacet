@@ -332,7 +332,40 @@ extension DisplayPanelDelegate {
         }
         appendWide(settingsGroup([header] + rows), to: stack)
         if let shortcutFeedback { appendWide(helperText(shortcutFeedback), to: stack) }
+        appendWide(shortcutProtectionSettings(), to: stack)
         return stack
+    }
+
+    private func shortcutProtectionSettings() -> NSBox {
+        let title = text("快捷键保护", "Shortcut Protection")
+        let control = toggle(title, value: preferences.protectsCaptureShortcuts == true) { [weak self] enabled in
+            guard let self else { return }
+            preferences.protectsCaptureShortcuts = enabled ? true : nil
+            refreshShortcutProtection()
+        }
+        let detail: String
+        var action: NSView?
+        switch shortcuts.protection.status {
+        case .off:
+            detail = text("优先处理截图快捷键。需要辅助功能权限。",
+                          "Give capture shortcuts priority. Requires Accessibility permission.")
+        case .active:
+            detail = text("已启用。QuietFacet 优先处理已设置的截图快捷键。",
+                          "Active. QuietFacet gives your configured capture shortcuts priority.")
+        case .needsPermission:
+            detail = text("等待辅助功能授权。授权后返回 QuietFacet。",
+                          "Waiting for Accessibility permission. Return to QuietFacet after granting access.")
+            action = SettingsButton(title: text("授予权限…", "Grant Permission…"), target: nil, action: nil)
+                .connect { [weak self] _ in self?.shortcuts.protection.requestPermission() }
+        case .unavailable:
+            detail = text("暂时无法保护快捷键。已注册的快捷键仍可使用。",
+                          "Protection is temporarily unavailable. Registered shortcuts still work.")
+            action = SettingsButton(title: text("重试", "Retry"), target: nil, action: nil)
+                .connect { [weak self] _ in self?.refreshShortcutProtection() }
+        }
+        var rows: [NSView] = [row(title, control, detail: detail)]
+        if let action { rows.append(horizontal([NSView(), action])) }
+        return settingsGroup(rows)
     }
 
     private func shortcutRow(_ name: NSView, _ bindings: NSView) -> NSStackView {

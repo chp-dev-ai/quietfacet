@@ -26,6 +26,19 @@ import Testing
     #expect(restored.finder.files[0].type == .rtf)
 }
 
+@Test func shortcutProtectionIsOffForLegacyPreferencesAndPersistsWhenEnabled() throws {
+    var original = AppPreferences()
+    original.shortcuts[.window] = nil
+    let legacy = try JSONEncoder().encode(original)
+    let restored = try JSONDecoder().decode(AppPreferences.self, from: legacy)
+    #expect(restored.protectsCaptureShortcuts != true)
+    #expect(restored.shortcuts[.window] == nil)
+
+    original.protectsCaptureShortcuts = true
+    let enabled = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(original))
+    #expect(enabled.protectsCaptureShortcuts == true)
+}
+
 @Test func captureHintColorRoundTripsAndUsesAReadableBackground() throws {
     var original = AppPreferences()
     original.statusIcon = false
@@ -316,6 +329,46 @@ private func solidImage(width: Int, height: Int) throws -> CGImage {
     #expect(recoveredPress)
 }
 
+@Test func shortcutProtectionSuppressesOnlyConfiguredKeySequences() {
+    var filter = ProtectedShortcutFilter()
+    let chord = CaptureMode.region.standardChord
+    filter.bindings = [(.region, chord)]
+
+    #expect(filter.handle(code: chord.code, modifiers: chord.modifiers | UInt32(cmdKey),
+                          released: false, repeated: false, recording: false) == .passThrough)
+    #expect(filter.handle(code: UInt32(kVK_ANSI_Z), modifiers: chord.modifiers,
+                          released: false, repeated: false, recording: false) == .passThrough)
+    #expect(filter.handle(code: chord.code, modifiers: chord.modifiers,
+                          released: false, repeated: true, recording: false) == .passThrough)
+    #expect(filter.handle(code: chord.code, modifiers: chord.modifiers,
+                          released: false, repeated: false, recording: false) == .capture(.region))
+    #expect(filter.handle(code: chord.code, modifiers: chord.modifiers,
+                          released: false, repeated: true, recording: false) == .suppress)
+    #expect(filter.handle(code: chord.code, modifiers: 0,
+                          released: true, repeated: false, recording: false) == .suppress)
+    #expect(filter.handle(code: chord.code, modifiers: chord.modifiers,
+                          released: false, repeated: false, recording: true) == .passThrough)
+}
+
+@Test func shortcutProtectionFollowsChangesAndReleasesPreviouslySuppressedKeys() {
+    var filter = ProtectedShortcutFilter()
+    let old = CaptureMode.region.standardChord
+    let new = CaptureMode.window.standardChord
+    filter.bindings = [(.region, old)]
+    #expect(filter.handle(code: old.code, modifiers: old.modifiers,
+                          released: false, repeated: false, recording: false) == .capture(.region))
+    filter.bindings = [(.region, new)]
+    #expect(filter.handle(code: old.code, modifiers: 0,
+                          released: true, repeated: false, recording: false) == .suppress)
+    #expect(filter.handle(code: old.code, modifiers: old.modifiers,
+                          released: false, repeated: false, recording: false) == .passThrough)
+    #expect(filter.handle(code: new.code, modifiers: new.modifiers,
+                          released: false, repeated: false, recording: false) == .capture(.region))
+    filter.bindings = []
+    #expect(filter.handle(code: new.code, modifiers: new.modifiers,
+                          released: false, repeated: false, recording: false) == .passThrough)
+}
+
 @Test func terminalLaunchArgumentsTreatDirectoryAsDataAndFallBackFromTabs() throws {
     let folder = URL(fileURLWithPath: "/tmp/QuietFacet 空格 ' \" % + # &", isDirectory: true)
     let kitty = try TerminalLaunchPlan.make(choice: .kitty, folder: folder, preferTab: true, hasWindow: true,
@@ -396,9 +449,16 @@ private func solidImage(width: Int, height: Int) throws -> CGImage {
     #expect(version.session != edited.session)
 }
 
-@Test @MainActor func deniedScreenRecordingShowsACancellableNonmodalPanel() throws {
+@Test @MainActor func missingScreenRecordingRequestsSystemAccessBeforeShowingSettings() throws {
     let app = NSApplication.shared
-    let capture = CaptureCoordinator(screenRecordingAllowed: { false })
+    let suite = "QuietFacetPermissionTest.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var requests = 0
+    let capture = CaptureCoordinator(screenRecordingAllowed: { false }, requestScreenRecording: {
+        requests += 1
+        return false
+    }, permissionDefaults: defaults)
     defer { capture.cancel() }
     var preferences = AppPreferences()
     preferences.language = .english
@@ -414,14 +474,41 @@ private func solidImage(width: Int, height: Int) throws -> CGImage {
     RunLoop.main.add(unblockModal, forMode: .modalPanel)
     defer { unblockModal.invalidate() }
 
+    func permissionPanel() -> NSPanel? {
+        app.windows.compactMap { $0 as? NSPanel }.first {
+            $0.isVisible && $0.title == "Screen Recording Access Required"
+        }
+    }
     capture.start(.region, preferences: preferences)
+    #expect(requests == 1)
+    #expect(permissionPanel() == nil)
+    #expect(capture.shouldRelaunchForScreenRecording())
+
+    capture.start(.region, preferences: preferences)
+    #expect(requests == 1)
     #expect(app.modalWindow == nil)
-    let panel = try #require(app.windows.compactMap { $0 as? NSPanel }.first {
-        $0.isVisible && $0.title == "Screen Recording Access Required"
-    })
+    let panel = try #require(permissionPanel())
+    let buttons = try #require(panel.contentView?.descendants(of: NSButton.self))
+    #expect(buttons.map(\.title) == ["Cancel", "Open Screen Recording Settings…"])
+    let labels = try #require(panel.contentView?.descendants(of: NSTextField.self))
+    #expect(labels.map(\.stringValue) == ["QuietFacet needs this permission to take screenshots."])
     let cancel = try #require(panel.contentView?.descendants(of: NSButton.self).first { $0.title == "Cancel" })
     cancel.performClick(nil)
     #expect(!panel.isVisible)
+
+    let deniedRelaunch = CaptureCoordinator(screenRecordingAllowed: { false }, permissionDefaults: defaults)
+    #expect(!deniedRelaunch.shouldRelaunchForScreenRecording())
+    #expect(!deniedRelaunch.consumeScreenRecordingRelaunch())
+    let authorizedRelaunch = CaptureCoordinator(screenRecordingAllowed: { true }, permissionDefaults: defaults)
+    #expect(authorizedRelaunch.consumeScreenRecordingRelaunch())
+    #expect(!authorizedRelaunch.consumeScreenRecordingRelaunch())
+}
+
+@Test @MainActor func screenRecordingRelaunchAcceptsOnlySystemPrivacyExecutables() {
+    #expect(ScreenRecordingRelaunch.isPrivacySettingsExecutable(
+        "/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex/Contents/MacOS/SecurityPrivacyExtension"))
+    #expect(!ScreenRecordingRelaunch.isPrivacySettingsExecutable("/Applications/System Settings.app/Contents/MacOS/System Settings"))
+    #expect(!ScreenRecordingRelaunch.isPrivacySettingsExecutable("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"))
 }
 
 private struct OCRFixtureCapture: ScreenCapturing {

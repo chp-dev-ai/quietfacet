@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import DisplayControl
 import FinderGroupChannel
 
@@ -56,6 +57,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     var settingsPage = SettingsPage.capture
     private var failedShortcuts: Set<CaptureMode> = []
     private var crossAppHotKeyAcceptance: CrossAppHotKeyAcceptance?
+    private var waitingForScreenRecordingRelaunch = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         startedAsLoginItem = LoginItemLaunch.startsInBackground(
@@ -64,6 +66,21 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let predecessor = ScreenRecordingRelaunch.predecessor() {
+            // Let Launch Services finish opening this process while the old instance still owns its resources.
+            Task { [weak self] in
+                for _ in 0..<100 where !predecessor.isTerminated {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                if predecessor.isTerminated { self?.finishLaunching() }
+                else { NSApp.terminate(nil) }
+            }
+        } else {
+            finishLaunching()
+        }
+    }
+
+    private func finishLaunching() {
         let verifyingHotKey = Bundle.main.bundleIdentifier == CrossAppHotKeyAcceptance.bundleIdentifier
         if verifyingHotKey { preferences = AppPreferences() }
         applyAppearance()
@@ -76,6 +93,8 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
             do { try shortcuts.replace(mode, with: preferences.shortcuts[mode]) }
             catch { failedShortcuts.insert(mode) }
         }
+        shortcuts.protection.onInterruption = { [weak self] in self?.shortcutProtectionStatusChanged() }
+        refreshShortcutProtection()
         if verifyingHotKey {
             showSettings()
             let verification = CrossAppHotKeyAcceptance(capture: capture, preferences: { [weak self] in
@@ -132,6 +151,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 self?.scheduleRefresh()
                 self?.externalAudio.didWake()
+                self?.refreshShortcutProtection()
                 guard let self, !self.lifecycleVerification else { return }
                 self.softwareAudioLevels.removeAll()
                 self.displayConfiguration.refresh(wake: true)
@@ -234,6 +254,8 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         if lifecycleVerification, let report = Bundle.main.object(forInfoDictionaryKey: "QuietFacetLifecycleReport") as? String {
             NSApp.setActivationPolicy(.accessory)
             Task { await verifyLifecycle(report: URL(fileURLWithPath: report)) }
+        } else if capture.consumeScreenRecordingRelaunch() {
+            showSettings()
         } else if receivedFinderRequest || startedAsLoginItem || LoginItemLaunch.startsInBackground(
             arguments: CommandLine.arguments, event: NSAppleEventManager.shared().currentAppleEvent
         ) {
@@ -248,6 +270,31 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showSettings()
         return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if waitingForScreenRecordingRelaunch { return .terminateLater }
+        guard capture.shouldRelaunchForScreenRecording(),
+              ScreenRecordingRelaunch.isPrivacySettingsQuit(NSAppleEventManager.shared().currentAppleEvent) else {
+            return .terminateNow
+        }
+        waitingForScreenRecordingRelaunch = true
+        Task { [weak self] in
+            do { try await ScreenRecordingRelaunch.launchSuccessor() }
+            catch { NSLog("Could not reopen QuietFacet after requesting screen recording: %@", error.localizedDescription) }
+            self?.finishScreenRecordingTermination()
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.finishScreenRecordingTermination()
+        }
+        return .terminateLater
+    }
+
+    private func finishScreenRecordingTermination() {
+        guard waitingForScreenRecordingRelaunch else { return }
+        waitingForScreenRecordingRelaunch = false
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -277,6 +324,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         loginItemSettings?.refresh()
         crossAppHotKeyAcceptance?.refreshStatus()
+        refreshShortcutProtection()
         externalAudio.refresh()
         if !lifecycleVerification { displayConfiguration.refresh() }
     }
@@ -680,7 +728,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         quickDisplayMenu.delegate = self
         quickDisplayMenu.autoenablesItems = false
         for mode in CaptureMode.allCases where preferences.menuCaptures.contains(mode) {
-            let chord = failedShortcuts.contains(mode) ? nil : preferences.shortcuts[mode]
+            let chord = activeShortcut(mode)
             let menuItem = menu.addItem(withTitle: mode.title(preferences.language), action: #selector(menuCapture(_:)),
                                         keyEquivalent: chord?.key.lowercased() ?? "")
             if let chord { menuItem.keyEquivalentModifierMask = chord.menuModifiers }
@@ -989,15 +1037,41 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     func displayStatus() -> String { finder.status(preferences) }
 
     func updateShortcut(_ mode: CaptureMode, chord: KeyChord?) throws {
+        if let chord, preferences.shortcuts.contains(where: {
+            $0.key != mode && $0.value.code == chord.code && $0.value.modifiers == chord.modifiers
+        }) {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(eventHotKeyExistsErr))
+        }
         try shortcuts.replace(mode, with: chord)
         failedShortcuts.remove(mode)
         preferences.shortcuts[mode] = chord
+        refreshShortcutProtection()
         persistSettings(rebuild: true)
     }
 
+    func refreshShortcutProtection() {
+        let previous = shortcuts.protection.status
+        shortcuts.configureProtection(enabled: preferences.protectsCaptureShortcuts == true,
+                                      chords: preferences.shortcuts)
+        if previous != shortcuts.protection.status { shortcutProtectionStatusChanged() }
+    }
+
+    private func shortcutProtectionStatusChanged() {
+        if statusItem != nil { refreshStatusMenu() }
+        if settingsPage == .capture { reloadSettings() }
+    }
+
+    private func activeShortcut(_ mode: CaptureMode) -> KeyChord? {
+        guard !failedShortcuts.contains(mode) || shortcuts.protection.protects(mode) else { return nil }
+        return preferences.shortcuts[mode]
+    }
+
     func shortcutLabel(_ mode: CaptureMode) -> String {
-        if failedShortcuts.contains(mode) { return text("快捷键冲突", "Unavailable") }
-        return preferences.shortcuts[mode]?.label ?? text("未设置", "Unassigned")
+        if let active = activeShortcut(mode) { return active.label }
+        if let saved = preferences.shortcuts[mode] {
+            return saved.label + " · " + text("冲突", "Unavailable")
+        }
+        return text("未设置", "Unassigned")
     }
 
     func showPreferencesError(_ message: String, error: Error) {

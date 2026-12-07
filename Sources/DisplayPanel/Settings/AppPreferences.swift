@@ -84,6 +84,7 @@ struct AppPreferences: Codable {
     var height = 300
     var delay = 3
     var captureHintColor: CaptureHintColor?
+    var protectsCaptureShortcuts: Bool?
     var shortcuts = Dictionary(uniqueKeysWithValues: CaptureMode.allCases.map { ($0, $0.standardChord) })
     var finder = FinderPreferences()
 
