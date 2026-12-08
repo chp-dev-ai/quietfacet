@@ -189,7 +189,7 @@ final class ManagedDisplayControls {
         hiDPI.perform = { [weak model] enabled in model?.setPrefersHiDPI(enabled) }
 
         let frequencies = model.refreshRateChoices
-        refreshRate.updateOptions(frequencies.map { ui.rateLabel($0.refreshRate) },
+        refreshRate.updateOptions(ui.refreshRateChoiceLabels(frequencies),
                   selected: current.flatMap { active in frequencies.firstIndex { $0.refreshRate == active.refreshRate } },
                   enabled: writable && !pending && frequencies.count > 1) { [weak model] index in
             if let value = frequencies[safe: index] { model?.previewMode(value) }
@@ -317,7 +317,17 @@ extension DisplayPanelDelegate {
     }
 
     func rateLabel(_ rate: Double) -> String {
-        rate > 0 ? "\(rate.formatted(.number.precision(.fractionLength(0...3)))) Hz" : text("系统动态", "System-managed")
+        guard rate.isFinite, rate > 0 else { return text("系统动态", "System-managed") }
+        return "\(rate.rounded(.up).formatted(.number.precision(.fractionLength(0)))) Hz"
+    }
+
+    func refreshRateChoiceLabels(_ modes: [DisplayModeValue]) -> [String] {
+        let labels = modes.map { rateLabel($0.refreshRate) }
+        let counts = Dictionary(labels.map { ($0, 1) }, uniquingKeysWith: +)
+        return zip(modes, labels).map { mode, label in
+            guard counts[label, default: 0] > 1 else { return label }
+            return "\(mode.refreshRate.formatted(.number.precision(.significantDigits(1...17)))) Hz"
+        }
     }
 
     func currentRefreshRateLabel(_ rate: Double) -> String {
@@ -423,8 +433,9 @@ extension DisplayPanelDelegate: NSMenuDelegate {
             addDisplaySubmenu(modes, title: text("分辨率列表", "Resolution List"), icon: "rectangle.3.group", to: more)
             let refresh = NSMenu()
             refresh.autoenablesItems = false
-            for candidate in model.refreshRateChoices {
-                refresh.addItem(DisplayMenuAction(rateLabel(candidate.refreshRate), enabled: writable && !waiting,
+            let candidates = model.refreshRateChoices
+            for (candidate, label) in zip(candidates, refreshRateChoiceLabels(candidates)) {
+                refresh.addItem(DisplayMenuAction(label, enabled: writable && !waiting,
                                                   selected: candidate.refreshRate == mode.refreshRate, keepsPanelOpen: true) {
                     [weak self] in self?.previewFromMenu(candidate, on: selected.id)
                 })

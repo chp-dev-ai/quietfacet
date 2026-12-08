@@ -926,7 +926,7 @@
   function quit() {app.running=false;closeSettings();announce('quitState');}
   function reopen() {app.running=true;app.background=false;goto(app.settingsTab);announce(app.quickMenu.visible?'foregroundState':'dockOnly');}
   const resolutionChoices=['3840 × 2160','2560 × 1440','1920 × 1080'];
-  const refreshChoices=['60 Hz','99.974 Hz','120 Hz'];
+  const refreshChoices=['60 Hz','100 Hz','120 Hz'];
   const sampleDisplays={
     external:{brightness:66,combinedBrightness:false,volume:13,resolution:2,refresh:1,hiDPI:false,colorMode:'RGB',colorProfile:'systemDefault',forcedHDR:false,automaticDisplay:true},
     builtIn:{brightness:75,combinedBrightness:false,volume:0,resolution:1,refresh:0,hiDPI:true,colorMode:'RGB',colorProfile:'systemDefault',forcedHDR:false,automaticDisplay:true}

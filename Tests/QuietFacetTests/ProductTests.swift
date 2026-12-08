@@ -1,9 +1,24 @@
 import AppKit
 import Carbon
+import DisplayControl
 import FinderGroupChannel
 import ImageIO
 import Testing
 @testable import DisplayPanel
+
+@MainActor
+@Test func refreshRateLabelsRoundUpAndDistinguishCollidingChoices() {
+    let delegate = DisplayPanelDelegate()
+    #expect(delegate.rateLabel(99.974) == "100 Hz")
+    #expect(delegate.rateLabel(60.001) == "61 Hz")
+    #expect(delegate.rateLabel(60) == "60 Hz")
+
+    let modes = [59.95, 60, 99.974].map {
+        DisplayModeValue(width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: $0)
+    }
+    let fractionalRate = 59.95.formatted(.number.precision(.fractionLength(2)))
+    #expect(delegate.refreshRateChoiceLabels(modes) == ["\(fractionalRate) Hz", "60 Hz", "100 Hz"])
+}
 
 @Test func defaultCaptureModesUseDistinctShortcuts() {
     let defaults = AppPreferences()
