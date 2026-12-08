@@ -11,7 +11,7 @@ final class DriverAudioTransfer: @unchecked Sendable {
     private let inFlight = Atomic<Int>(0)
     private let maintenance = DispatchQueue(label: "local.quietfacet.audio.driver.transfer")
     private let logger = Logger(subsystem: "local.quietfacet.audio.driver", category: "Transfer")
-    private let visibility: @Sendable (Bool) -> Void
+    private let visibility: @Sendable (String?) -> Void
     private var session: Session?
     private var monitor: DispatchSourceTimer?
     private var retired: [SharedDisplayAudioBuffer] = []
@@ -49,7 +49,7 @@ final class DriverAudioTransfer: @unchecked Sendable {
         }
     }
 
-    init(visibility: @escaping @Sendable (Bool) -> Void) {
+    init(visibility: @escaping @Sendable (String?) -> Void) {
         self.visibility = visibility
     }
 
@@ -69,7 +69,16 @@ final class DriverAudioTransfer: @unchecked Sendable {
                 return kAudioHardwareIllegalOperationError
             }
 
-            guard commandType == CFStringGetTypeID(), let token = command as? String else {
+            let token: String
+            let physicalName: String
+            if commandType == CFDictionaryGetTypeID(), let payload = command as? [String: String],
+               let name = payload["physicalName"], let offeredToken = payload["token"] {
+                token = offeredToken
+                physicalName = name
+            } else if commandType == CFStringGetTypeID(), let offeredToken = command as? String {
+                token = offeredToken
+                physicalName = ""
+            } else {
                 return kAudioHardwareIllegalOperationError
             }
             do {
@@ -78,7 +87,7 @@ final class DriverAudioTransfer: @unchecked Sendable {
                 session = Session(client: client, buffer: buffer)
                 realtimeBuffer.store(UnsafeRawPointer(Unmanaged.passUnretained(buffer).toOpaque()),
                                      ordering: .sequentiallyConsistent)
-                visibility(true)
+                visibility(ExternalAudioConfiguration.virtualOutputName(for: physicalName))
                 startMonitor()
                 return noErr
             } catch {
@@ -100,7 +109,7 @@ final class DriverAudioTransfer: @unchecked Sendable {
     // pointer keeps its mapping alive until all in-flight readers have drained.
     private func disconnect() {
         realtimeBuffer.store(nil, ordering: .sequentiallyConsistent)
-        visibility(false)
+        visibility(nil)
         if let session {
             retired.append(session.buffer)
             self.session = nil

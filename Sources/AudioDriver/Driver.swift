@@ -13,7 +13,7 @@ private let muteID: AudioObjectID = 6
 #if AUDIO_PROBE
 private let driverBundleID = "local.quietfacet.audio-probe.driver"
 private let deviceUID = "local.quietfacet.audio-probe.device"
-private let publicationSelector: UInt32 = 0x71666176 // 'qfav'
+private let publicationSelectors: [UInt32] = [0x71666176] // 'qfav'
 private let exposesInput = true
 private let fifo = StereoFIFO()
 private let published = Atomic<Bool>(true)
@@ -21,15 +21,20 @@ private let published = Atomic<Bool>(true)
 private let driverBundleID = ExternalAudioConfiguration.driverBundleID
 private let deviceUID = ExternalAudioConfiguration.deviceUID
 private let published = Atomic<Bool>(false)
-private let publicationSelector = ExternalAudioConfiguration.transferSelector
+private let publicationSelectors = [
+    ExternalAudioConfiguration.namedTransferSelector, ExternalAudioConfiguration.legacyTransferSelector,
+]
 private let exposesInput = false
-private let transfer = DriverAudioTransfer(visibility: setPublished)
+private let outputName = Mutex(ExternalAudioConfiguration.fallbackOutputName)
+private let transfer = DriverAudioTransfer(visibility: setTransferOutput)
 #endif
-private let publicationInfo = AudioServerPlugInCustomPropertyInfo(
-    mSelector: publicationSelector,
-    mPropertyDataType: kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
-    mQualifierDataType: kAudioServerPlugInCustomPropertyDataTypeNone
-)
+private let publicationInfo = publicationSelectors.map {
+    AudioServerPlugInCustomPropertyInfo(
+        mSelector: $0,
+        mPropertyDataType: kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
+        mQualifierDataType: kAudioServerPlugInCustomPropertyDataTypeNone
+    )
+}
 
 private let sampleRate: Float64 = 48_000
 private let clockPeriod: UInt32 = 512
@@ -52,7 +57,7 @@ nonisolated(unsafe) private var ticksPerFrame: Double = 0
 
 private enum Property {
     case uint(UInt32), rate(Float64), float(Float32)
-    case text(String), flag(Bool), ids([UInt32]), range(AudioValueRange), custom(AudioServerPlugInCustomPropertyInfo)
+    case text(String), flag(Bool), ids([UInt32]), range(AudioValueRange), custom([AudioServerPlugInCustomPropertyInfo])
     case format(AudioStreamBasicDescription), formatRange(AudioStreamRangedDescription)
 
     var size: UInt32 {
@@ -60,7 +65,7 @@ private enum Property {
         case .uint, .float: 4
         case .rate: 8
         case .text, .flag: UInt32(MemoryLayout<CFTypeRef?>.size)
-        case .custom: UInt32(MemoryLayout<AudioServerPlugInCustomPropertyInfo>.size)
+        case .custom(let values): UInt32(values.count * MemoryLayout<AudioServerPlugInCustomPropertyInfo>.stride)
         case .ids(let ids): UInt32(ids.count * MemoryLayout<UInt32>.size)
         case .range: UInt32(MemoryLayout<AudioValueRange>.size)
         case .format: UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
@@ -87,7 +92,13 @@ private enum Property {
             out.assumingMemoryBound(to: Unmanaged<CFString>.self).pointee = .passRetained(value as CFString)
         case .flag(let value):
             out.assumingMemoryBound(to: Unmanaged<CFBoolean>.self).pointee = .passRetained(value ? kCFBooleanTrue : kCFBooleanFalse)
-        case .custom(let value): out.storeBytes(of: value, as: AudioServerPlugInCustomPropertyInfo.self)
+        case .custom(let values):
+            values.withUnsafeBufferPointer { buffer in
+                if let source = buffer.baseAddress {
+                    out.assumingMemoryBound(to: AudioServerPlugInCustomPropertyInfo.self)
+                        .update(from: source, count: buffer.count)
+                }
+            }
         case .range(let value): out.storeBytes(of: value, as: AudioValueRange.self)
         case .format(let value): out.storeBytes(of: value, as: AudioStreamBasicDescription.self)
         case .formatRange(let value): out.storeBytes(of: value, as: AudioStreamRangedDescription.self)
@@ -123,7 +134,7 @@ private func property(_ object: AudioObjectID, _ address: AudioObjectPropertyAdd
             return .ids(published.load(ordering: .relaxed) ? [deviceID] : [])
         case kAudioPlugInPropertyBundleID: return .text(driverBundleID)
         case kAudioObjectPropertyCustomPropertyInfoList: return .custom(publicationInfo)
-        case publicationSelector: return .flag(published.load(ordering: .relaxed))
+        case let selector where publicationSelectors.contains(selector): return .flag(published.load(ordering: .relaxed))
         case kAudioPlugInPropertyResourceBundle: return .text("")
         case kAudioPlugInPropertyTranslateUIDToDevice: return .uint(kAudioObjectUnknown)
         case kAudioPlugInPropertyBoxList, kAudioPlugInPropertyClockDeviceList: return .ids([])
@@ -134,7 +145,12 @@ private func property(_ object: AudioObjectID, _ address: AudioObjectPropertyAdd
         case kAudioObjectPropertyBaseClass: return .uint(kAudioObjectClassID)
         case kAudioObjectPropertyClass: return .uint(kAudioDeviceClassID)
         case kAudioObjectPropertyOwner: return .uint(pluginID)
-        case kAudioObjectPropertyName: return .text(ExternalAudioConfiguration.virtualOutputName)
+        case kAudioObjectPropertyName:
+            #if AUDIO_PROBE
+            return .text(ExternalAudioConfiguration.fallbackOutputName)
+            #else
+            return .text(outputName.withLock { $0 })
+            #endif
         case kAudioObjectPropertyManufacturer: return .text("QuietFacet")
         case kAudioDevicePropertyDeviceUID, kAudioDevicePropertyModelUID: return .text(deviceUID)
         case kAudioDevicePropertyTransportType: return .uint(kAudioDeviceTransportTypeVirtual)
@@ -206,7 +222,9 @@ private func property(_ object: AudioObjectID, _ address: AudioObjectPropertyAdd
 
 private func writable(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool {
     switch (object, selector) {
-    case (pluginID, publicationSelector), (volumeID, kAudioLevelControlPropertyScalarValue), (volumeID, kAudioLevelControlPropertyDecibelValue),
+    case (pluginID, _):
+        return publicationSelectors.contains(selector)
+    case (volumeID, kAudioLevelControlPropertyScalarValue), (volumeID, kAudioLevelControlPropertyDecibelValue),
          (muteID, kAudioBooleanControlPropertyValue):
         return true
     default: return false
@@ -227,10 +245,32 @@ private func notify(_ object: AudioObjectID, _ selectors: [AudioObjectPropertySe
 private func setPublished(_ next: Bool) {
     if published.exchange(next, ordering: .relaxed) != next {
         DispatchQueue.main.async {
-            notify(pluginID, [kAudioPlugInPropertyDeviceList, kAudioObjectPropertyOwnedObjects, publicationSelector])
+            notify(pluginID, [kAudioPlugInPropertyDeviceList, kAudioObjectPropertyOwnedObjects] + publicationSelectors)
         }
     }
 }
+
+#if !AUDIO_PROBE
+private func setTransferOutput(_ name: String?) {
+    guard let name else {
+        setPublished(false)
+        return
+    }
+    let changed = outputName.withLock { current in
+        guard current != name else { return false }
+        current = name
+        return true
+    }
+    setPublished(true)
+    if changed {
+        DispatchQueue.main.async {
+            if published.load(ordering: .relaxed) {
+                notify(deviceID, [kAudioObjectPropertyName])
+            }
+        }
+    }
+}
+#endif
 
 nonisolated(unsafe) private let driverType = CFUUIDCreateFromString(nil, "443ABAB8-E7B3-491A-B985-BEB9187030DB" as CFString)
 nonisolated(unsafe) private let interfaceType = CFUUIDCreateFromString(nil, "EEA5773D-CC43-49F1-8E00-8F96E7D23B17" as CFString)
@@ -306,7 +346,7 @@ nonisolated(unsafe) private let driverRef: AudioServerPlugInDriverRef = {
         SetPropertyData: { _, object, pid, address, _, _, size, data in
             let selector = address.pointee.mSelector
             guard writable(object, selector) else { return kAudioHardwareIllegalOperationError }
-            if (object, selector) == (pluginID, publicationSelector) {
+            if object == pluginID {
                 guard size == MemoryLayout<CFTypeRef?>.size,
                       let command = data.assumingMemoryBound(to: CFTypeRef?.self).pointee else {
                     return kAudioHardwareBadPropertySizeError

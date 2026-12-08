@@ -2,6 +2,12 @@ import XPC
 import Testing
 @testable import AudioTransport
 
+@Test func virtualOutputNameUsesTheRoutedPhysicalDeviceName() {
+    #expect(ExternalAudioConfiguration.virtualOutputName(for: "LEN-A570-B-C") == "LEN-A570-B-C (QFacet)")
+    #expect(ExternalAudioConfiguration.virtualOutputName(for: "外接声卡") == "外接声卡 (QFacet)")
+    #expect(ExternalAudioConfiguration.virtualOutputName(for: "") == "QuietFacet Display Audio")
+}
+
 @Test func displayAudioFollowsTheSystemOutputThenTheRememberedDevice() {
     let candidates = ["DP:first", "HDMI:second"]
     #expect(ExternalAudioConfiguration.targetUID(candidates: candidates, systemOutput: "HDMI:second", saved: "DP:first") == "HDMI:second")

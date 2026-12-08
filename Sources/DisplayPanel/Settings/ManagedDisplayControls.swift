@@ -274,6 +274,7 @@ final class ManagedDisplayControls {
         volume.isEnabled = volumeValue != nil && !pending
         volume.adjust = { [weak ui] value in ui?.setSelectedDisplayVolume(value / 100) }
         volumeStatus.stringValue = volumeValue.map {
+            if $0.muted { return ui.text("软件音量 · 已静音", "Software Volume · Muted") }
             let percent = Int(($0.value * 100).rounded())
             return $0.hardware ? ui.text("硬件音量 · \(percent)%", "Hardware Volume · \(percent)%")
                 : ui.text("软件音量 · \(percent)%", "Software Volume · \(percent)%")
@@ -527,7 +528,11 @@ extension DisplayPanelDelegate: NSMenuDelegate {
         guard let id = displayConfiguration.selectedID else { return }
         let ready = !displayConfiguration.awaitingConfirmation
         quickBrightness?.update(title: text("亮度", "Brightness"), fraction: externalBrightness.brightness(on: id), canAdjust: ready)
-        quickVolume?.update(title: text("音量", "Volume"), fraction: selectedDisplayVolume()?.value, canAdjust: ready)
+        if let quickVolume {
+            let volume = selectedDisplayVolume()
+            let title = volume?.muted == true ? text("音量 · 已静音", "Volume · Muted") : text("音量", "Volume")
+            quickVolume.update(title: title, fraction: volume?.value, canAdjust: ready)
+        }
     }
 
     func updateQuickModeReadback() {
@@ -620,6 +625,7 @@ final class DisplayMenuSliderRow: NSView {
             valueLabel.stringValue = "—"
         }
         caption.stringValue = title
+        slider.setAccessibilityLabel(title)
     }
 
     func updateResolution(_ label: String, index: Int?, count: Int, canAdjust: Bool) {

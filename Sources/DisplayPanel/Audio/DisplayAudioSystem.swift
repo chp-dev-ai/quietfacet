@@ -41,6 +41,19 @@ struct DisplayAudioSystem {
         return readVolume(id)
     }
 
+    var outputIsMuted: Bool {
+        guard let id = try? hardware.defaultOutputDevice?.id else { return false }
+        var address = Self.outputMuteAddress
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr && value != 0
+    }
+
+    static var outputMuteAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioDevicePropertyScopeOutput,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
     func setOutputVolume(_ value: Double) -> Bool {
         guard let id = try? hardware.defaultOutputDevice?.id, volumeIsWritable(on: id) else { return false }
         return writeVolume(value, on: id)
@@ -114,17 +127,25 @@ struct DisplayAudioSystem {
         try? hardware.setDefaultSoundEffectsDevice(device)
     }
 
-    func supportsTransfer(_ plugin: AudioHardwarePlugin) -> Bool {
-        var address = Self.address(ExternalAudioConfiguration.transferSelector)
-        return AudioObjectHasProperty(plugin.id, &address)
+    func transferSelector(for plugin: AudioHardwarePlugin) -> AudioObjectPropertySelector? {
+        [ExternalAudioConfiguration.namedTransferSelector, ExternalAudioConfiguration.legacyTransferSelector].first {
+            var address = Self.address($0)
+            return AudioObjectHasProperty(plugin.id, &address)
+        }
     }
 
-    func attach(_ token: String, using plugin: AudioHardwarePlugin) throws {
-        try configure(token as CFString, selector: ExternalAudioConfiguration.transferSelector, using: plugin)
+    func attach(_ token: String, physicalName: String, selector: AudioObjectPropertySelector,
+                using plugin: AudioHardwarePlugin) throws {
+        if selector == ExternalAudioConfiguration.namedTransferSelector {
+            let command = ["token": token, "physicalName": physicalName] as NSDictionary
+            try configure(command, selector: selector, using: plugin)
+        } else {
+            try configure(token as CFString, selector: selector, using: plugin)
+        }
     }
 
     func withdraw(using plugin: AudioHardwarePlugin) throws {
-        let selector = supportsTransfer(plugin) ? ExternalAudioConfiguration.transferSelector : 0x71666176 // v1 'qfav'
+        let selector = transferSelector(for: plugin) ?? 0x71666176 // v1 'qfav'
         try configure(kCFBooleanFalse, selector: selector, using: plugin)
     }
 

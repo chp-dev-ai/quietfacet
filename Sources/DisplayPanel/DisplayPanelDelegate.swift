@@ -475,16 +475,16 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func selectedDisplayVolume() -> (value: Double, hardware: Bool)? {
+    func selectedDisplayVolume() -> (value: Double, hardware: Bool, muted: Bool)? {
         guard let device = displayConfiguration.selected else { return nil }
-        if let value = systemVolume(for: device) {
-            return (value, false)
-        }
         let audio = DisplayAudioSystem()
-        if !audio.isPhysicalOutput(for: device.name), let value = audio.outputVolume {
-            return (value, false)
+        if let value = systemVolume(for: device) {
+            return (value, false, audio.outputIsMuted)
         }
-        return externalBrightness.volume(on: device.id).map { ($0, true) }
+        if !audio.isPhysicalOutput(for: device.name), let value = audio.outputVolume {
+            return (value, false, audio.outputIsMuted)
+        }
+        return externalBrightness.volume(on: device.id).map { ($0, true, false) }
     }
 
     private func systemVolume(for device: DisplayConfigurationController.Device) -> Double? {
@@ -650,7 +650,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     @objc private func manageExternalAudio() {
         if externalAudio.state == .failed {
             externalAudio.refresh()
-        } else if externalAudio.state == .componentRequired || externalAudio.hasLegacyOutputName {
+        } else if externalAudio.state == .componentRequired || externalAudio.needsComponentUpdate {
             if let package = Bundle.main.url(forResource: "QuietFacetAudio", withExtension: "pkg") {
                 NSWorkspace.shared.open(package)
             }
@@ -688,12 +688,12 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
             let output = externalAudio.virtualOutputName ?? "QuietFacet"
             message = text("在「控制中心 → 声音」中选择「\(output)」。",
                            "Choose “\(output)” in Control Center → Sound.")
-            action = externalAudio.hasLegacyOutputName ? text("更新音频组件…", "Update Audio Component…") : nil
+            action = externalAudio.needsComponentUpdate ? text("更新音频组件…", "Update Audio Component…") : nil
         case .active:
             let display = externalAudio.displayName ?? text("外接显示器", "the external display")
             message = text("正在使用 QuietFacet 调节「\(display)」的音量。",
                            "QuietFacet is controlling volume for \(display).")
-            action = externalAudio.hasLegacyOutputName ? text("更新音频组件…", "Update Audio Component…") : nil
+            action = externalAudio.needsComponentUpdate ? text("更新音频组件…", "Update Audio Component…") : nil
         case .failed:
             message = text("无法启动显示器音频。", "Could not start display audio.")
             action = text("重试", "Retry")

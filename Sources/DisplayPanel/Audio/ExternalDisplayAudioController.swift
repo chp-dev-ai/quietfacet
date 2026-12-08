@@ -28,6 +28,7 @@ final class ExternalDisplayAudioController {
     private var observedStreams: Set<AudioObjectID> = []
     private var volumeListener: AudioObjectPropertyListenerBlock?
     private var observedVolumeControl: AudioObjectID?
+    private var observedMuteDevice: AudioObjectID?
     var onVolumeChange: (() -> Void)?
     private var pending: Task<Void, Never>?
     private var meter: Timer?
@@ -44,9 +45,7 @@ final class ExternalDisplayAudioController {
     private var activeVirtualID: AudioObjectID?
     private(set) var displayName: String?
     private(set) var virtualOutputName: String?
-    var hasLegacyOutputName: Bool {
-        virtualOutputName.map { $0 != ExternalAudioConfiguration.virtualOutputName } ?? false
-    }
+    private(set) var needsComponentUpdate = false
     private var volumeDisplayName: String?
     private var hasStarted = false
 
@@ -56,15 +55,24 @@ final class ExternalDisplayAudioController {
 
     private func observeVolume() {
         let control = virtualVolumeControl()
-        guard control != observedVolumeControl else { return }
+        let device = activeVirtualID
+        guard control != observedVolumeControl || device != observedMuteDevice else { return }
         removeVolumeObserver()
-        guard let control else { return }
         let callback: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated { self?.onVolumeChange?() }
         }
-        var address = DisplayAudioSystem.address(kAudioLevelControlPropertyScalarValue)
-        guard AudioObjectAddPropertyListenerBlock(control, &address, .main, callback) == noErr else { return }
-        observedVolumeControl = control
+        if let control {
+            var address = DisplayAudioSystem.address(kAudioLevelControlPropertyScalarValue)
+            if AudioObjectAddPropertyListenerBlock(control, &address, .main, callback) == noErr {
+                observedVolumeControl = control
+            }
+        }
+        if let device {
+            var address = DisplayAudioSystem.outputMuteAddress
+            if AudioObjectAddPropertyListenerBlock(device, &address, .main, callback) == noErr {
+                observedMuteDevice = device
+            }
+        }
         volumeListener = callback
     }
 
@@ -73,7 +81,12 @@ final class ExternalDisplayAudioController {
             var address = DisplayAudioSystem.address(kAudioLevelControlPropertyScalarValue)
             AudioObjectRemovePropertyListenerBlock(observedVolumeControl, &address, .main, volumeListener)
         }
+        if let observedMuteDevice, let volumeListener {
+            var address = DisplayAudioSystem.outputMuteAddress
+            AudioObjectRemovePropertyListenerBlock(observedMuteDevice, &address, .main, volumeListener)
+        }
         observedVolumeControl = nil
+        observedMuteDevice = nil
         volumeListener = nil
     }
 
@@ -198,7 +211,7 @@ final class ExternalDisplayAudioController {
             return
         }
         guard !isSleeping else { return }
-        guard let plugin = audio.plugin, audio.supportsTransfer(plugin) else {
+        guard let plugin = audio.plugin, let selector = audio.transferSelector(for: plugin) else {
             relinquish()
             state = .componentRequired
             return
@@ -266,7 +279,8 @@ final class ExternalDisplayAudioController {
                 audio.allowIdleSleep()
                 relay = try DisplayAudioRelay(display: display, buffer: buffer, measurePeak: verification)
                 let token = try DisplayAudioChannel.offer(buffer)
-                try audio.attach(token, using: plugin)
+                try audio.attach(token, physicalName: name ?? "", selector: selector, using: plugin)
+                needsComponentUpdate = selector == ExternalAudioConfiguration.legacyTransferSelector
                 announcedPlugin = plugin.id
                 publicationRetries = 0
             }
@@ -400,6 +414,7 @@ final class ExternalDisplayAudioController {
         activeVirtualID = nil
         displayName = nil
         virtualOutputName = nil
+        needsComponentUpdate = false
         volumeDisplayName = nil
         if announcedPlugin != nil || audio.device(virtual, in: devices) != nil, let plugin = audio.plugin {
             do { try audio.withdraw(using: plugin) }
