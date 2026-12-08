@@ -29,6 +29,13 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     private weak var brightnessSwitch: SettingsSwitch?
     private weak var brightnessSlider: NSSlider?
     private weak var brightnessStatus: NSTextField?
+    private weak var fontSmoothingSwitch: SettingsSwitch?
+    private weak var fontSmoothingRestore: SettingsButton?
+    private weak var fontSmoothingStatus: NSTextField?
+    private let fontSmoothing = FontSmoothingSettings()
+    private var fontSmoothingExternalOnly = false
+    private var fontSmoothingFailed = false
+    private var fontSmoothingSleeping = false
     var managedDisplayControls: ManagedDisplayControls?
     let displayConfiguration = DisplayConfigurationController()
     private(set) var quickDisplayMenu = NSMenu()
@@ -133,6 +140,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
                 self?.capture.displaysChanged()
                 self?.scheduleRefresh()
                 guard let self, !self.lifecycleVerification else { return }
+                self.refreshFontSmoothing()
                 let previous = Dictionary(uniqueKeysWithValues: self.displayConfiguration.devices.map { ($0.id, $0.identity) })
                 self.displayConfiguration.refresh()
                 let current = Dictionary(uniqueKeysWithValues: self.displayConfiguration.devices.map { ($0.id, $0.identity) })
@@ -153,6 +161,8 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
                 self?.externalAudio.didWake()
                 self?.refreshShortcutProtection()
                 guard let self, !self.lifecycleVerification else { return }
+                self.fontSmoothingSleeping = false
+                self.refreshFontSmoothing()
                 self.softwareAudioLevels.removeAll()
                 self.displayConfiguration.refresh(wake: true)
                 if self.displayConfiguration.canWrite { self.externalBrightness.refresh(restore: true) }
@@ -165,6 +175,8 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
                 self?.externalAudio.willSleep()
                 self?.externalBrightness.suspend()
                 self?.displayConfiguration.stop()
+                self?.fontSmoothingSleeping = true
+                self?.refreshFontSmoothing()
             }
         }
         statusPanel.onClose = { [weak self] in
@@ -177,6 +189,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
             externalBrightness.refreshKeyTarget()
         }
         if !lifecycleVerification {
+            refreshFontSmoothing()
             displayConfiguration.onChange = { [weak self] in self?.updateManagedDisplayControls() }
             displayConfiguration.onEstimate = { [weak self] in self?.updateRefreshEstimate() }
             displayConfiguration.onProfilesChange = { [weak self] in self?.updateProfileControls() }
@@ -298,6 +311,9 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if !lifecycleVerification && displayConfiguration.canWrite {
+            _ = fontSmoothing.reconcile(externalOnly: false)
+        }
         statusPanel.close()
         crossAppHotKeyAcceptance?.stop()
         capture.cancel()
@@ -411,6 +427,8 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         controls.appendConfiguration(to: stack)
         if !lifecycleVerification { displayConfiguration.loadProfiles() }
 
+        stack.addArrangedSubview(heading(text("文字", "Text"), compact: true))
+        appendWide(makeFontSmoothingGroup(), to: stack)
         stack.addArrangedSubview(heading(text("图像输出", "Image Output"), compact: true))
         let dither = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleDithering))
         let uniformity = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleUniformity))
@@ -445,6 +463,59 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         appendWide(settingsGroup([row(audioTitle, audioSwitch), audioStatus, audioAction]), to: stack)
         updateExternalAudioControls()
         return stack
+    }
+
+    private func makeFontSmoothingGroup() -> NSView {
+        let title = text("字体平滑", "Font Smoothing")
+        let control = SettingsSwitch()
+        control.setAccessibilityLabel(title)
+        control.perform = { [weak self] enabled in
+            guard let self, self.displayConfiguration.canWrite, !self.lifecycleVerification else { return }
+            self.fontSmoothingExternalOnly = !self.fontSmoothingSleeping && FontSmoothingSettings.hasOnlyExternalDisplays
+            self.fontSmoothingFailed = !self.fontSmoothing.setEnabled(enabled, externalOnly: self.fontSmoothingExternalOnly)
+            self.updateFontSmoothingControls()
+        }
+        let restore = SettingsButton(title: text("恢复原值", "Restore Original Value"), target: nil, action: nil)
+            .connect { [weak self] _ in
+                guard let self, self.displayConfiguration.canWrite, !self.lifecycleVerification else { return }
+                self.fontSmoothingFailed = !self.fontSmoothing.restore()
+                self.updateFontSmoothingControls()
+            }
+        restore.bezelStyle = .rounded
+        let status = helperText("")
+        fontSmoothingSwitch = control
+        fontSmoothingRestore = restore
+        fontSmoothingStatus = status
+        let detail = text("只在使用外接屏且内建屏关闭时应用。已打开的应用可能需要重开。",
+                          "Applies when only external displays are in use. Open apps may need to be relaunched.")
+        updateFontSmoothingControls()
+        return settingsGroup([row(title, horizontal([control, restore]), detail: detail), status])
+    }
+
+    private func refreshFontSmoothing() {
+        guard !lifecycleVerification, displayConfiguration.canWrite else { return }
+        fontSmoothingExternalOnly = !fontSmoothingSleeping && FontSmoothingSettings.hasOnlyExternalDisplays
+        fontSmoothingFailed = !fontSmoothing.reconcile(externalOnly: fontSmoothingExternalOnly)
+        updateFontSmoothingControls()
+    }
+
+    private func updateFontSmoothingControls() {
+        guard let fontSmoothingSwitch, let fontSmoothingRestore, let fontSmoothingStatus else { return }
+        let writable = !lifecycleVerification && displayConfiguration.canWrite
+        let selection = fontSmoothing.selection
+        fontSmoothingSwitch.state = (selection ?? fontSmoothing.enabled) ? .on : .off
+        fontSmoothingSwitch.isEnabled = writable
+        fontSmoothingRestore.isEnabled = writable && fontSmoothing.canRestore
+        if fontSmoothingFailed {
+            fontSmoothingStatus.stringValue = text("无法更新字体平滑偏好。", "Could not update the font smoothing preference.")
+        } else if selection == nil {
+            fontSmoothingStatus.stringValue = text("沿用系统设置。", "Using the system setting.")
+        } else if !fontSmoothingExternalOnly {
+            fontSmoothingStatus.stringValue = text("当前沿用系统设置。仅使用外接屏时应用所选状态。",
+                                                   "Using the system setting for now. Your choice applies when only external displays are in use.")
+        } else {
+            fontSmoothingStatus.stringValue = text("已应用所选状态。", "Your choice is applied.")
+        }
     }
 
     @objc private func setBrightness(_ sender: NSSlider) {
