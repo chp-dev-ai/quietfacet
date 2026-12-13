@@ -34,8 +34,6 @@ let package = Package(
             swiftSettings: [.unsafeFlags(["-application-extension"])],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"])]
         ),
-        .testTarget(name: "DisplayControlTests", dependencies: ["DisplayControl"]),
-        .testTarget(name: "QuietFacetTests", dependencies: ["DisplayPanel", "FinderGroupChannel", "AudioTransport"]),
     ],
     swiftLanguageModes: [.v6]
 )

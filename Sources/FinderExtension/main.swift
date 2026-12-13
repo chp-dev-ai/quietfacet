@@ -51,8 +51,9 @@ final class QuietFacetFinderController: FIFinderSync {
     }
 
     private func updateConfiguration() {
-        let preferences = synchronizeConfiguration()?.preferences ?? fallback
-        let urls = preferences.observationDirectories
+        let snapshot = synchronizeConfiguration()
+        let preferences = snapshot?.preferences ?? fallback
+        let urls = preferences.observationDirectories(volumeSubdirectories: snapshot?.observedVolumeDirectories ?? [])
         directoryLock.withLock {
             guard registeredDirectories != urls else { return }
             FIFinderSyncController.default().directoryURLs = urls

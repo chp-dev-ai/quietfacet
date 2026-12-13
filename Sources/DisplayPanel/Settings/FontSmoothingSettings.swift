@@ -23,11 +23,8 @@ struct FontSmoothingSettings {
     private var currentValue: CFPropertyList? { read(fontKey, in: systemDomain) }
 
     static var hasOnlyExternalDisplays: Bool {
-        var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return false }
-        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return false }
-        let inUse = displays.prefix(Int(count)).filter {
+        guard let displays = OnlineDisplays.ids else { return false }
+        let inUse = displays.filter {
             CGDisplayIsAsleep($0) == 0 && (CGDisplayIsActive($0) != 0 || CGDisplayIsInMirrorSet($0) != 0)
         }
         return !inUse.isEmpty && inUse.allSatisfy { CGDisplayIsBuiltin($0) == 0 }

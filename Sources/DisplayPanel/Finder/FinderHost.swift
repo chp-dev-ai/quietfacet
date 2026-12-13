@@ -99,7 +99,8 @@ final class FinderHost {
         do {
             try store.publish(FinderSettingsSnapshot(language: preferences.language, preferences: preferences.finder,
                                                    availableTemplates: FileCreator.availableTemplates,
-                                                   terminalReady: TerminalLauncher.readiness(preferences.finder.terminal) == .ready))
+                                                   terminalReady: TerminalLauncher.readiness(preferences.finder.terminal) == .ready,
+                                                   observedVolumeDirectories: FinderPreferences.volumeSubdirectoriesToObserve(for: preferences.finder)))
             failure = false
             DistributedNotificationCenter.default().post(name: .init("local.quietfacet.finder-settings"), object: nil)
         } catch {

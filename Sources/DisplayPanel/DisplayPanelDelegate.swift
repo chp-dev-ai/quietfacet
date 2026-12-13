@@ -35,7 +35,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
     private let fontSmoothing = FontSmoothingSettings()
     private var fontSmoothingExternalOnly = false
     private var fontSmoothingFailed = false
-    private var fontSmoothingSleeping = false
+    private var displaysSleeping = false
     var managedDisplayControls: ManagedDisplayControls?
     let displayConfiguration = DisplayConfigurationController()
     private(set) var quickDisplayMenu = NSMenu()
@@ -161,7 +161,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
                 self?.externalAudio.didWake()
                 self?.refreshShortcutProtection()
                 guard let self, !self.lifecycleVerification else { return }
-                self.fontSmoothingSleeping = false
+                self.displaysSleeping = false
                 self.refreshFontSmoothing()
                 self.softwareAudioLevels.removeAll()
                 self.displayConfiguration.refresh(wake: true)
@@ -175,7 +175,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
                 self?.externalAudio.willSleep()
                 self?.externalBrightness.suspend()
                 self?.displayConfiguration.stop()
-                self?.fontSmoothingSleeping = true
+                self?.displaysSleeping = true
                 self?.refreshFontSmoothing()
             }
         }
@@ -427,7 +427,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         controls.appendConfiguration(to: stack)
         if !lifecycleVerification { displayConfiguration.loadProfiles() }
 
-        stack.addArrangedSubview(heading(text("文字", "Text"), compact: true))
+        stack.addArrangedSubview(heading(text("文字与外观", "Text & Appearance"), compact: true))
         appendWide(makeFontSmoothingGroup(), to: stack)
         stack.addArrangedSubview(heading(text("图像输出", "Image Output"), compact: true))
         let dither = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleDithering))
@@ -471,7 +471,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
         control.setAccessibilityLabel(title)
         control.perform = { [weak self] enabled in
             guard let self, self.displayConfiguration.canWrite, !self.lifecycleVerification else { return }
-            self.fontSmoothingExternalOnly = !self.fontSmoothingSleeping && FontSmoothingSettings.hasOnlyExternalDisplays
+            self.fontSmoothingExternalOnly = !self.displaysSleeping && FontSmoothingSettings.hasOnlyExternalDisplays
             self.fontSmoothingFailed = !self.fontSmoothing.setEnabled(enabled, externalOnly: self.fontSmoothingExternalOnly)
             self.updateFontSmoothingControls()
         }
@@ -494,7 +494,7 @@ final class DisplayPanelDelegate: NSObject, NSApplicationDelegate {
 
     private func refreshFontSmoothing() {
         guard !lifecycleVerification, displayConfiguration.canWrite else { return }
-        fontSmoothingExternalOnly = !fontSmoothingSleeping && FontSmoothingSettings.hasOnlyExternalDisplays
+        fontSmoothingExternalOnly = !displaysSleeping && FontSmoothingSettings.hasOnlyExternalDisplays
         fontSmoothingFailed = !fontSmoothing.reconcile(externalOnly: fontSmoothingExternalOnly)
         updateFontSmoothingControls()
     }

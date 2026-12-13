@@ -118,26 +118,87 @@ package struct FinderPreferences: Codable, Equatable, Sendable {
         disabledMenuEntries = disabled
     }
 
-    package var monitoredDirectories: Set<URL> {
+    private static func mountedExternalVolumeRoots() -> Set<URL> {
+        let volumes = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsLocalKey],
+            options: [.skipHiddenVolumes]
+        ) ?? []
+        return Set(volumes.filter {
+            let info = try? $0.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsLocalKey])
+            return info?.volumeIsInternal == false && info?.volumeIsLocal == true
+        }.map(\.standardizedFileURL))
+    }
+
+    private static func mountedNonRootVolumeRoots() -> Set<URL> {
+        let volumes = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: [.volumeIsRootFileSystemKey],
+            options: []
+        ) ?? []
+        return Set(volumes.filter {
+            let info = try? $0.resourceValues(forKeys: [.volumeIsRootFileSystemKey])
+            return info?.volumeIsRootFileSystem == false
+        }.map(\.standardizedFileURL))
+    }
+
+    private var localMonitoredDirectories: Set<URL> {
         guard let home = accountHomeDirectory() else { return Set(localDirectories.map(\.standardizedFileURL)) }
         var directories = Set(localDirectories.map(\.standardizedFileURL))
         directories.insert(home.appending(path: "Desktop", directoryHint: .isDirectory))
         directories.insert(home.appending(path: "Documents", directoryHint: .isDirectory))
+        return directories
+    }
+
+    package var monitoredDirectories: Set<URL> {
+        var directories = localMonitoredDirectories
         if externalVolumes {
-            let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsLocalKey], options: [.skipHiddenVolumes]) ?? []
-            directories.formUnion(volumes.filter {
-                let info = try? $0.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsLocalKey])
-                return info?.volumeIsInternal == false && info?.volumeIsLocal == true
-            })
+            directories.formUnion(Self.mountedExternalVolumeRoots())
         }
         return directories
     }
 
+    package static func volumeSubdirectoriesToObserve(for preferences: FinderPreferences) -> [URL] {
+        guard preferences.enabled, FinderMenuEntry.allCases.contains(where: preferences.shows) else { return [] }
+        let nonRootVolumes = mountedNonRootVolumeRoots()
+        let nonRootPaths = Set(nonRootVolumes.map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
+        var targets = Set<URL>()
+        for directory in preferences.localDirectories {
+            let path = directory.resolvingSymlinksInPath().standardizedFileURL.path
+            if nonRootPaths.contains(path) { targets.insert(directory.standardizedFileURL) }
+        }
+        if preferences.externalVolumes {
+            targets.formUnion(mountedExternalVolumeRoots())
+        }
+        var subdirectories: Set<URL> = []
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        for volume in targets {
+            guard let children = try? FileManager.default.contentsOfDirectory(
+                at: volume, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+            ) else { continue }
+            for child in children {
+                let values = try? child.resourceValues(forKeys: keys)
+                if values?.isDirectory == true, values?.isSymbolicLink != true {
+                    subdirectories.insert(child.standardizedFileURL)
+                }
+            }
+        }
+        return subdirectories.sorted { $0.path < $1.path }
+    }
+
     package var observationDirectories: Set<URL> {
         guard enabled, FinderMenuEntry.allCases.contains(where: shows) else { return [] }
-        // Finder can route the desktop background menu through the volume root.
+        // Finder can route the desktop background menu through the root volume, and registering
+        // any non-root volume replaces its sidebar icon with the extension host app icon.
         // Observation does not authorize operations outside the configured folders.
-        return monitoredDirectories.union([URL(filePath: "/", directoryHint: .isDirectory)])
+        let volumePaths = Set(Self.mountedNonRootVolumeRoots().map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
+        let filtered = localMonitoredDirectories.filter {
+            !volumePaths.contains($0.resolvingSymlinksInPath().standardizedFileURL.path)
+        }
+        return filtered.union([URL(filePath: "/", directoryHint: .isDirectory)])
+    }
+
+    package func observationDirectories(volumeSubdirectories: [URL]) -> Set<URL> {
+        guard enabled, FinderMenuEntry.allCases.contains(where: shows) else { return [] }
+        return observationDirectories.union(volumeSubdirectories.map(\.standardizedFileURL))
     }
 
     package func permitsMenu(at url: URL) -> Bool {
@@ -173,15 +234,17 @@ package struct FinderSettingsSnapshot: Codable, Sendable {
     package let preferences: FinderPreferences
     package let availableTemplates: Set<FileTemplate>
     package let terminalReady: Bool?
+    package let observedVolumeDirectories: [URL]?
 
     package init(language: InterfaceLanguage, preferences: FinderPreferences, availableTemplates: Set<FileTemplate>,
-                 terminalReady: Bool? = nil) {
+                 terminalReady: Bool? = nil, observedVolumeDirectories: [URL]? = nil) {
         schemaVersion = 1
         revision = UUID()
         self.language = language
         self.preferences = preferences
         self.availableTemplates = availableTemplates
         self.terminalReady = terminalReady
+        self.observedVolumeDirectories = observedVolumeDirectories
     }
 }
 
