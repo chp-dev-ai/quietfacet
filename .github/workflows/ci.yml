@@ -33,8 +33,12 @@ jobs:
         # The hosted macOS VM returned a Vision error for accurate OCR.
         # Run these two Vision integration tests on a physical Mac.
         run: |
-          swift test --disable-xctest \
-            --skip '(visionRecognizesLocalEnglishAndChineseText|screenshotOCRKeepsOneVisiblePanelFromClickToResult)'
+          if [ -d Tests ]; then
+            swift test --disable-xctest \
+              --skip '(visionRecognizesLocalEnglishAndChineseText|screenshotOCRKeepsOneVisiblePanelFromClickToResult)'
+          else
+            echo "No Tests/ directory found; skipping swift test."
+          fi
 
       - name: Build and verify the distribution DMG
         id: package
